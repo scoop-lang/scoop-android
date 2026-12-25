@@ -50,15 +50,17 @@ def main():
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
     observe(1)
     shell("input", "keyevent", "KEYCODE_HOME")
-    shell(
-        "am",
-        "start",
-        "-W",
-        "-n",
-        options.application_id + "/org.scooplang.android.MainActivity",
-    )
+    component = options.application_id + "/org.scooplang.android.MainActivity"
+    shell("am", "start", "-W", "-n", component)
     observe(1)
-    print(options.application_id, "increment and foreground restore passed")
+    shell("am", "start", "-W", "--activity-clear-top", "-n", component)
+    observe(1)
+    shell("am", "start", "-W", "-S", "-n", component)
+    observe(0)
+    print(
+        options.application_id,
+        "increment, resume, Activity recreation and process restart passed",
+    )
 
 
 if __name__ == "__main__":

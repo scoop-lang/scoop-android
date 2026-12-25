@@ -84,7 +84,7 @@ python3 tests/cli.py
 scoop pm package . --check
 ```
 
-Cone 测试覆盖工作区选择、工程生成、构建参数和设备响应。macOS 和 Linux 上的 CLI 测试使用真实 PM 和模拟的 Gradle、adb 进程。手动验证时先用 `run` 启动刚创建的模板，保持设备解锁，再执行下面的命令。测试通过无障碍节点定位按钮，检查点击加一、回到桌面和恢复后的计数。
+Cone 测试覆盖工作区选择、工程生成、构建参数和设备响应。macOS 和 Linux 上的 CLI 测试使用真实 PM 和模拟的 Gradle、adb 进程。手动验证时先用 `run` 启动刚创建的模板，保持设备解锁，再执行下面的命令。测试通过无障碍节点定位按钮，检查点击加一、前后台切换、Activity 重建后保留计数，以及进程重启后归零。
 
 ```sh
 python3 tests/device.py --serial emulator-5554 --application-id dev.example.hello_scoop
