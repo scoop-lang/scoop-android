@@ -1,0 +1,69 @@
+package scoop.android
+
+import scoop.cli.CliParseException
+import scoop.platform.fs.*
+import scoop.test.*
+
+@Test
+private class DeviceTests {
+    @Test
+    fun `only one online device may be selected implicitly`() {
+        val list =
+            "List of devices attached\r\nusb\toffline\r\nlocked\tunauthorized\r\nemulator-5554\tdevice\r\n"
+        assertEquals("emulator-5554", chooseDevice(list, None))
+        val more = list + "192.0.2.1:5555    device\r\n"
+        assertEquals("192.0.2.1:5555", chooseDevice(more, Some("192.0.2.1:5555")))
+        assertFailsWith<ToolError> { chooseDevice(more, None) }
+        assertFailsWith<ToolError> { chooseDevice(list, Some("usb")) }
+        assertFailsWith<ToolError> { chooseDevice(list, Some("locked")) }
+        assertFailsWith<ToolError> { chooseDevice("List of devices attached\n\n", None) }
+    }
+
+    @Test
+    fun `adb textual failures are not lost on exit zero`() {
+        checkInstall("Performing Streamed Install\r\nSuccess\r\n")
+        checkLaunch("Starting: Intent\nStatus: ok\nComplete\n")
+        assertFailsWith<ToolError> { checkInstall("Failure [INSTALL_FAILED_NO_MATCHING_ABIS]") }
+        assertFailsWith<ToolError> { checkLaunch("Status: timeout\n") }
+        assertFailsWith<ToolError> { checkLaunch("Error: Activity not started\nStatus: ok") }
+        assertEquals(
+            "org.example/.Alias",
+            launcherComponent("org.example", "org.example/.Alias\r\n")
+        )
+        for (
+            bad in [
+                "No activity found",
+                "other.app/.Main",
+                "org.example/",
+                "org.example/.A\norg.example/.B"
+            ]
+        )
+            assertFailsWith<ToolError> { launcherComponent("org.example", bad) }
+    }
+
+    @Test
+    fun `build mode and product type select one Gradle task`() {
+        val build = Build(None, "android", None)
+        assertEquals(":app:scoopDebugApk", build.task())
+        assertEquals(":app:scoopReleaseApk", build.{releaseBuild: true}.task())
+        assertEquals(
+            ":app:scoopReleaseBundle",
+            build.{profile: Some(Profile.release), bundle: true}.task()
+        )
+        assertFailsWith<CliParseException> {
+            build.{profile: Some(Profile.debug), releaseBuild: true}.task()
+        }
+    }
+
+    @Test
+    fun `Gradle reports exactly one product with its actual application ID`() {
+        val record =
+            "SCOOP_ANDROID_PRODUCT={\"file\":\"my app.apk\",\"adb\":\"adb\",\"applicationId\":\"org.example.demo\"}\r\n"
+        val result = readProduct(record)
+        assertEquals("my app.apk", result.file.display())
+        assertEquals("org.example.demo", result.applicationId)
+        assertFailsWith<ToolError> { readProduct(record + record) }
+        assertFailsWith<ToolError> { readProduct("SCOOP_ANDROID_PRODUCT={}") }
+        assertFailsWith<ToolError> { readProduct("") }
+    }
+}

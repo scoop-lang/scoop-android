@@ -1,0 +1,12 @@
+/target/
+/android/.gradle/
+/android/.kotlin/
+/android/.idea/
+/android/local.properties
+/android/scoop.local.json
+/android/build/
+/android/app/build/
+/android/*.jks
+/android/*.keystore
+*.iml
+.DS_Store

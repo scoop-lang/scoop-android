@@ -1,0 +1,172 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      skip-tests:
+        description: Reuse successful main CI on the tagged commit
+        type: boolean
+        default: false
+      tag:
+        description: Expected release tag
+        type: string
+        required: true
+    outputs:
+      scoop-version:
+        value: ${{ jobs.scoop.outputs.version }}
+      tag:
+        value: ${{ jobs.candidate.outputs.tag }}
+
+permissions:
+  contents: read
+
+jobs:
+  scoop:
+    uses: scoop-lang/scoop-base-cones/.github/workflows/latest-scoop.yml@0330ff358900f3d671860cc20cf839df88e2e06bdfcb3e7564b78b6a4370a3d7
+
+  check:
+    needs: scoop
+    if: ${{ !inputs.skip-tests }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, xcode-27, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@0330ff358900f3d671860cc20cf839df88e2e06bdfcb3e7564b78b6a4370a3d7
+        with:
+          version: ${{ needs.scoop.outputs.version }}
+          target: ${{ runner.os == 'Linux' && 'aarch64-linux-android' || '' }}
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+      - name: Check, test and generate both hosts without an Android SDK
+        run: |
+          driver=scoop
+          tool=target/scoop-android
+          if [[ "$RUNNER_OS" == Windows ]]; then driver=sco; tool+=.exe; fi
+          "$driver" fmt . --check
+          "$driver" check . --release
+          "$driver" check . --tests --release
+          "$driver" test . --release
+          "$driver" build . --release -o "$tool"
+          for name in counter ui; do
+            "$tool" new "target/$name" --group dev.example --template "$name"
+            "$tool" generate "target/$name/Cone.toml"
+            test -s "target/$name/android/gradle/wrapper/gradle-wrapper.jar"
+          done
+      - name: Exercise Gradle and adb process failures
+        if: runner.os != 'Windows'
+        run: python tests/cli.py
+      - uses: actions/setup-java@v5
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build signed APK, unsigned AAB and Scoop UI APK with the installed subcommand
+        if: runner.os == 'Linux'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370"
+          scoop install --path .
+          scoop android build target/counter | tee "$RUNNER_TEMP/counter.log"
+          apk=$(tail -n 1 "$RUNNER_TEMP/counter.log")
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+          scoop android build target/counter --release --bundle --no-sign | tee "$RUNNER_TEMP/bundle.log"
+          scoop android build target/ui --release --no-sign | tee "$RUNNER_TEMP/ui.log"
+          for name in counter bundle ui; do
+            product=$(tail -n 1 "$RUNNER_TEMP/$name.log")
+            unzip -Z1 "$product" > "$RUNNER_TEMP/entries"
+            for lib in app bridge; do
+              grep -E "^(base/)?lib/arm64-v8a/libscoop_${lib}[.]so$" "$RUNNER_TEMP/entries"
+            done
+          done
+
+  candidate:
+    needs: scoop
+    runs-on: ubuntu-26.04
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop-base-cones
+          ref: 0330ff358900f3d671860cc20cf839df88e2e06bdfcb3e7564b78b6a4370a3d7
+          path: tools
+          sparse-checkout: |
+            scripts/registry
+            .github/actions/install-scoop
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop
+          ref: v${{ needs.scoop.outputs.version }}
+          path: compiler
+          sparse-checkout: tooling/registry
+          persist-credentials: false
+      - uses: ./tools/.github/actions/install-scoop
+        with:
+          version: ${{ needs.scoop.outputs.version }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Check the tag, package the Cone and build the registry index
+        id: package
+        env:
+          EXPECTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          manifest = tomllib.loads(Path("project/Cone.toml").read_text())
+          cone = manifest["cone"]
+          if (cone["group"], cone["name"], cone["kind"], manifest["tool"]["install"]["subcommand"]) != ("scoop", "scoop-android", "executable", "android"):
+              raise SystemExit("Expected scoop:scoop-android providing scoop android")
+          print(f"{cone['group']}/{cone['name']}/v{cone['version']}")
+          PY
+          )
+          if [[ -n "$EXPECTED_TAG" && "$EXPECTED_TAG" != "$tag" ]]; then
+            echo "Expected $tag from Cone.toml, got $EXPECTED_TAG" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          scoop pm package project --check --target-dir "$RUNNER_TEMP/packages"
+          archive="$RUNNER_TEMP/packages/package/${tag%/*}/${tag##*/v}.tar.zst"
+          scoop-pm registry init --root candidate
+          scoop-pm registry add --root candidate "$archive"
+          jq -e '
+            .search == 1 and (.packages | length == 1) and
+            (.packages[0] | .group and .name and .description and
+              (.categories | length > 0) and (.keywords | length > 0))
+          ' candidate/packages.json
+          jq -e '.metadata | .repository and (.authors | length > 0)' candidate/metadata/*/*/*.json
+      - name: Test publication, retry and conflict handling in a local S3 bucket
+        run: |
+          python3 -m venv "$RUNNER_TEMP/registry-test"
+          "$RUNNER_TEMP/registry-test/bin/pip" install 'boto3>=1.38,<2' 'moto[s3]>=5.1,<6'
+          "$RUNNER_TEMP/registry-test/bin/python" tools/scripts/registry/test_publication.py compiler/tooling/registry candidate
+      - uses: actions/upload-artifact@v7
+        with:
+          name: registry-candidate
+          path: candidate/
+          if-no-files-found: error
+          compression-level: 0

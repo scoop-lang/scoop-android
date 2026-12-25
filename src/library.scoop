@@ -1,0 +1,171 @@
+package scoop.android
+
+import scoop.cli.*
+import scoop.json.*
+import scoop.platform.fs.*
+import scoop.platform.system.*
+import scoop.text.*
+
+private const val target = "aarch64-linux-android"
+
+struct Library(
+    @CliOption(names = ["--manifest"], required = true) val manifest: String,
+    @CliOption(names = ["--profile"], required = true) val profile: Profile,
+    @CliOption(names = ["--bridge"], required = true) val bridge: String,
+    @CliOption(names = ["--ndk"], required = true) val ndk: String,
+    @CliOption(names = ["--libs"], required = true) val libs: String,
+    @CliOption(names = ["--java"], required = true) val java: String,
+    @CliFlag(names = ["--ui"]) val ui: Boolean = false,
+    @CliFlag(names = ["--offline"]) val offline: Boolean = false
+) {
+    @GenerateWith("scoop.cli", ["CliArguments<Library>"])
+    companion object : CliArguments<Library>
+
+    fun execute() {
+        val scoop = driver()
+        val root = envPath("SCOOP_SYSROOT") ?:
+            (scoop.parent ?: fail("set SCOOP_SYSROOT")).parent ?:
+            fail("set SCOOP_SYSROOT")
+        val packaged = root.child("share/scoop/include")
+        val headers = if (packaged.child("scoop_app.h").isFile())
+            packaged
+        else
+            root.child("include")
+        if (!headers.child("scoop_app.h").isFile())
+            fail("missing scoop_app.h under " + root.display() + ", set SCOOP_SYSROOT")
+        val output = absolute(libs).child("arm64-v8a")
+        output.createDirectories()
+        val app = output.child("libscoop_app.so")
+        tool(
+            scoop,
+            [
+                "build",
+                manifest,
+                "--target",
+                target,
+                "--profile",
+                profile.label(),
+                "--soname",
+                "libscoop_app.so",
+                "-o",
+                app.decodeUtf8()
+            ]
+        ) { if (this @Library.offline) arg(OsString.fromString("--offline")) }
+            .execute()
+
+        val javaDir = absolute(java)
+        javaDir.createDirectories()
+        val window = if (ui) Some(windowSources(scoop, manifest)) else None
+        syncJava(javaDir, window)
+        val clang = ndkClang(absolute(ndk))
+        tool(
+            clang,
+            [
+                "--target=aarch64-linux-android30",
+                "-std=c11",
+                "-fPIC",
+                "-fvisibility=hidden",
+                "-shared",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                headers.decodeUtf8(),
+                bridge,
+                "-L",
+                output.decodeUtf8(),
+                "-lscoop_app",
+                "-landroid",
+                "-llog",
+                "-Wl,-z,defs,-z,max-page-size=16384,-soname,libscoop_bridge.so",
+                "-o",
+                output.child("libscoop_bridge.so").decodeUtf8()
+            ]
+        ) {
+            if (window != None) {
+                arg(OsString.fromString("-I"))
+                arg(window!!.child("include").toOsString())
+            }
+            if (this @Library.profile == Profile.release)
+                arg(OsString.fromString("-O2"))
+            else
+                arg(OsString.fromString("-g"))
+        }
+            .execute()
+    }
+}
+
+private fun ndkClang(ndk: Path): Path {
+    val host = when (operatingSystem) {
+        case OperatingSystem.Darwin -> "darwin-x86_64/bin/clang"
+        case OperatingSystem.Linux -> "linux-x86_64/bin/clang"
+        case OperatingSystem.Windows -> "windows-x86_64/bin/clang.exe"
+        else -> fail("unsupported Android NDK host")
+    }
+    val clang = ndk.child("toolchains/llvm/prebuilt/" + host)
+    if (!clang.isFile()) fail("missing NDK compiler " + clang.display())
+    return clang
+}
+
+// Use the same source as the resolved library, including local workspace overrides.
+private fun windowSources(scoop: Path, manifest: String): Path {
+    val metadata = tool(
+        scoop,
+        [
+            "pm",
+            "--diagnostic-format",
+            "human",
+            "metadata",
+            "--json",
+            "--offline",
+            "--target",
+            target,
+            manifest
+        ]
+    )
+        .output()
+    return windowRoot(Json.parse(metadata)).child("native/android")
+}
+
+fun windowRoot(model: JsonValue): Path {
+    if (model.field("version").asLong() != 19L) fail("use matching scoop and scoop-android tools")
+    for (resolution in model.field("resolutions").elements()) {
+        for (node in resolution.field("nodes").elements()) {
+            val cone = node.field("cone")
+            if (cone.field("input").asString() != "source") continue
+            val config = cone.field("config")
+            val coordinate = config
+                .field("manifest")
+                .field("semantic")
+                .field("coordinate")
+                .elements()
+            if (coordinate[0L].asString() == "scoop" && coordinate[1L].asString() == "scoop.window")
+                return hostPath(config.field("root"))
+        }
+    }
+    fail("Scoop UI requires the scoop:scoop.window source package")
+}
+
+fun syncJava(output: Path, window: Path?) {
+    val sources = window?.child("java")
+    if (sources != None) {
+        sources!!
+            .entries()
+            .use { entries ->
+                for (entry in entries) {
+                    val name = entry.name.decodeUtf8()
+                    if (name.endsWith(".java")) output.child(name).update(entry.path.readText())
+                }
+            }
+    }
+    // Remove Java inputs dropped by a dependency upgrade or a switch to native widgets.
+    output
+        .entries()
+        .use { entries ->
+            for (entry in entries) {
+                val name = entry.name.decodeUtf8()
+                if (name.endsWith(".java") && (sources == None || !sources!!.child(name).isFile()))
+                    entry.path.delete()
+            }
+        }
+}

@@ -1,0 +1,117 @@
+package scoop.android
+
+import scoop.cli.*
+import scoop.collections.*
+import scoop.text.*
+
+struct Run(
+    @CliArgument(position = 0L, valueName = "INPUT", help = "Member directory or Cone.toml")
+    val input: String?,
+    @CliOption(
+        names = ["--project-dir"],
+        help = "Android host relative to the member",
+        defaultText = "android"
+    )
+    val projectDir: String = "android",
+    @CliOption(names = ["--profile"], help = "Gradle build type (default: debug)")
+    val profile: Profile?,
+    @CliFlag(names = ["--release"], help = "Use release mode with local signing if unconfigured")
+    val releaseBuild: Boolean = false,
+    @CliFlag(names = ["--offline"], help = "Use cached Gradle and Scoop dependencies")
+    val offline: Boolean = false,
+    @CliOption(
+        names = ["--device", "--serial"],
+        valueName = "SERIAL",
+        help = "adb serial (optional for a single online device)"
+    )
+    val device: String?
+) {
+    @GenerateWith("scoop.cli", ["CliArguments<Run>"])
+    companion object : CliArguments<Run>
+
+    fun execute() {
+        val product = Build(input, projectDir, profile, releaseBuild, offline)
+            .execute(install = true)
+        val adb = product.adb
+        val id = chooseDevice(tool(adb, ["devices"]).output(), device)
+        val installed = tool(
+            adb,
+            ["-s", id, "install", "--no-incremental", "-r", product.file.decodeUtf8()]
+        )
+            .output()
+        checkInstall(installed)
+        print(installed)
+        // A launcher activity need not handle CATEGORY_DEFAULT. Resolve the
+        // component explicitly, including an alias or custom Activity name.
+        val launcher = tool(
+            adb,
+            [
+                "-s",
+                id,
+                "shell",
+                "cmd",
+                "package",
+                "resolve-activity",
+                "--brief",
+                "--components",
+                "-a",
+                "android.intent.action.MAIN",
+                "-c",
+                "android.intent.category.LAUNCHER",
+                "-p",
+                product.applicationId
+            ]
+        )
+            .output()
+        val component = launcherComponent(product.applicationId, launcher)
+        val launched = tool(
+            adb,
+            [
+                "-s",
+                id,
+                "shell",
+                "am",
+                "start",
+                "-W",
+                "-S",
+                "-n",
+                "'" + component.replace("'", "'\\''") + "'"
+            ]
+        ) { mergeError = true }
+            .output()
+        checkLaunch(launched)
+        println(f"Started ${product.applicationId} on ${id} (${product.file.display()})")
+    }
+}
+
+fun chooseDevice(output: String, requested: String?): String {
+    val devices = ArrayList<String>()
+    for (line in output.lines()) {
+        val fields = line.trim().replace("\t", " ").split(' ').filter { it != "" }
+        if (fields.size >= 2L && fields[1L] == "device") devices.add(fields[0L])
+    }
+    if (requested != None && requested!! in devices) return requested!!
+    if (requested == None && devices.size == 1L) return devices[0L]
+    val reason = if (requested == None)
+        "expected one online adb device"
+    else
+        "adb device '" + requested!! + "' is not online"
+    fail(reason + ", use --device with an online serial from adb devices:\n" + output.trim())
+}
+
+fun checkInstall(output: String) {
+    if (!output.lines().any { it.trim() == "Success" } || output.contains("Failure ["))
+        fail("adb installation failed:\n" + output)
+}
+
+fun checkLaunch(output: String) {
+    if (!output.lines().any { it.trim() == "Status: ok" } || output.contains("Error:"))
+        fail("adb launch failed:\n" + output)
+}
+
+fun launcherComponent(id: String, output: String): String {
+    val component = output.trim()
+    if (!component.startsWith(id + "/") || component == id + "/" || component.contains("\n"))
+        fail("no unique launcher Activity for " + id + ": " + component)
+    return component
+}

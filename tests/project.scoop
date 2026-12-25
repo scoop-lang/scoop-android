@@ -1,0 +1,144 @@
+package scoop.android
+
+import scoop.json.*
+import scoop.platform.fs.*
+import scoop.test.*
+import scoop.text.*
+
+@Test
+private class ProjectTests {
+    @Test
+    fun `application IDs are independent of Cone names and Java package names`() {
+        for (id in ["dev.example.app", "com.example.My_App2", "a.b"])
+            assertTrue(validId(id))
+        for (
+            id in [
+                "app",
+                "bad.id-1",
+                "dev..app",
+                "dev.3app",
+                ".missing",
+                "dev.中文",
+                "dev.",
+                "a.b;id"
+            ]
+        )
+            assertFalse(validId(id))
+        withProjectRoot { root ->
+            val path = root.child("my-counter")
+            val options = New(path.decodeUtf8(), "dev.example", None, Some("not-an-id"))
+            assertFailsWith<ToolError> { create(options) }
+            assertFalse(path.exists())
+            val host = create(options.{applicationId: None})
+            assertTrue(
+                host
+                    .child("app/build.gradle")
+                    .readText()
+                    .contains("applicationId = 'dev.example.my_counter'")
+            )
+            assertTrue(path.child("Cone.toml").readText().contains("name = \"my-counter\""))
+        }
+    }
+
+    @Test
+    fun `templates include wrapper, bridge and app sources without needing an SDK`() {
+        withProjectRoot { root ->
+            for (ui in [false, true]) {
+                val template = if (ui) Template.ui else Template.counter
+                val path = root.child(if (ui) "UI 示例" else "Counter 示例")
+                val options = New(
+                    path.decodeUtf8(),
+                    "dev.example",
+                    Some("demo"),
+                    Some("app.test"),
+                    template
+                )
+                val host = create(options)
+                val manifest = path.child("Cone.toml").readText()
+                assertTrue(manifest.contains("kind = \"native-app\""))
+                assertEquals(ui, manifest.contains("scoop.ui.style.shadcn"))
+                assertFalse(path.child("Cone.lock").exists())
+                assertEquals(ui, path.child("src/host.scoop").isFile())
+                assertTrue(host.child("gradlew").isFile())
+                assertTrue(host.child("gradlew.bat").isFile())
+                assertTrue(host.child("gradle/wrapper/gradle-wrapper.jar").metadata().size > 0L)
+                val main = host.child("app/src/main")
+                assertTrue(main.child("cpp/bridge.c").readText().contains("scoop_app_init"))
+                val activity = main.child("java/org/scooplang/android/MainActivity.java").readText()
+                assertEquals(ui, activity.contains("ScoopView"))
+                assertEquals(
+                    ui,
+                    main.child("AndroidManifest.xml").readText().contains("glEsVersion")
+                )
+                assertTrue(
+                    host.child("app/build.gradle").readText().contains("applicationId = 'app.test'")
+                )
+                val local = Json.parse(host.child("scoop.local.json").readText())
+                assertTrue(Path.fromString(local.field("android").asString()).isAbsolute)
+            }
+        }
+    }
+
+    @Test
+    fun `generate is incremental and preserves user edits even with a nested custom host`() {
+        withProjectRoot { root ->
+            val path = root.child("app")
+            val options = New(path.decodeUtf8(), "org.my-group", None, None)
+            val original = create(options)
+            val host = path.child("platforms/android")
+            host.parent!!.createDirectories()
+            original.moveTo(host)
+            val source = path.child("src/app.scoop")
+            assertTrue(source.readText().contains("package `org`.`my-group`"))
+            source.writeText("user edit")
+            val build = host.child("app/build.gradle")
+            build.writeText("user build")
+            val member = resolveMember(Some(path.decodeUtf8()), "platforms/android")
+            generate(member)
+            val script = host.child("scoop.generated.gradle")
+            assertTrue(script.readText().contains("../../Cone.toml"))
+            assertFalse(script.readText().contains(root.decodeUtf8()))
+            val modified = script.metadata().modifiedAt
+            generate(member)
+            assertEquals(modified, script.metadata().modifiedAt)
+            script.writeText("outdated")
+            generate(member)
+            assertTrue(script.readText().contains("gradle-library"))
+            assertFailsWith<ToolError> { create(options) }
+            assertEquals("user edit", source.readText())
+            assertEquals("user build", build.readText())
+        }
+    }
+
+    @Test
+    fun `an unrelated host directory is left untouched`() {
+        withProjectRoot { root ->
+            val dir = root.child("other")
+            dir.createDirectory()
+            assertFailsWith<ToolError> { generate(Member(root.child("Cone.toml"), dir)) }
+            assertFalse(dir.child("scoop.generated.gradle").exists())
+        }
+    }
+
+    @Test
+    fun `generated Java sources follow the selected window library`() {
+        withProjectRoot { root ->
+            val generated = root.child("generated")
+            generated.createDirectory()
+            val window = root.child("window")
+            window.child("java/ScoopView.java").writeNew("version one")
+            window.child("java/README.md").writeNew("ignored")
+            generated.child("Old.java").writeText("stale")
+            syncJava(generated, Some(window))
+            assertFalse(generated.child("Old.java").exists())
+            assertFalse(generated.child("README.md").exists())
+            val view = generated.child("ScoopView.java")
+            assertEquals("version one", view.readText())
+            window.child("java/ScoopView.java").writeText("version two")
+            syncJava(generated, Some(window))
+            assertEquals("version two", view.readText())
+            syncJava(generated, None)
+            assertFalse(view.exists())
+        }
+    }
+}

@@ -1,0 +1,33 @@
+schema = 1
+
+[cone]
+group = "scoop"
+name = "scoop-android"
+version = "0.1.0"
+kind = "executable"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "Scoop contributors", url = "https://github.com/scoop-lang" }]
+repository = "https://github.com/scoop-lang/scoop-android"
+homepage = "https://scoop-lang.org/"
+keywords = ["android", "gradle", "adb", "cli", "scoop"]
+description = "创建 Scoop Android 项目，通过 Gradle 构建 APK 或 AAB，用 adb 安装和启动应用"
+categories = ["tools"]
+readme = "README.md"
+
+[tool.install]
+subcommand = "android"
+
+[dependencies]
+"scoop:scoop.std" = "0.1.2"
+"scoop:scoop.cli" = "0.1.4"
+"scoop:scoop.platform" = "0.1.8"
+"scoop:scoop.json" = "0.1.4"
+
+[build-dependencies]
+"scoop:scoop-cli-generator" = "0.1.0"
+
+[test-dependencies]
+"scoop:scoop.test" = "0.1.0"
+
+[publish]
+include = ["src", "templates", "tests", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]

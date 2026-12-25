@@ -1,0 +1,148 @@
+package scoop.android
+
+import scoop.cli.*
+import scoop.compiler.*
+import scoop.json.*
+import scoop.platform.env.executablePath
+import scoop.platform.fs.*
+import scoop.platform.io.*
+import scoop.platform.system.*
+import scoop.text.*
+
+enum Template {
+    counter, ui
+}
+
+struct New(
+    @CliArgument(position = 0L, valueName = "PATH", help = "New project directory", required = true)
+    val path: String,
+    @CliOption(names = ["--group"], required = true, valueName = "GROUP", help = "Cone group")
+    val group: String,
+    @CliOption(names = ["--name"], valueName = "NAME", help = "Cone name (default: directory name)")
+    val name: String?,
+    @CliOption(
+        names = ["--application-id", "--bundle-id"],
+        valueName = "ID",
+        help = "Android application ID (default: group.name with hyphens converted to underscores)"
+    )
+    val applicationId: String?,
+    @CliOption(
+        names = ["--template"],
+        help = "Android widgets or Scoop UI",
+        defaultText = "counter"
+    )
+    val template: Template = Template.counter
+) {
+    @GenerateWith("scoop.cli", ["CliArguments<New>"])
+    companion object : CliArguments<New>
+}
+
+fun validId(value: String): Boolean {
+    if (!value.contains(".") || value.byteLength > 223L) return false
+    for (part in value.split('.')) {
+        if (part == "" || !asciiLetter(part.getCharAt(0L))) return false
+        for (c in part) {
+            if (!asciiLetter(c) && c !in '0'..'9' && c != '_') return false
+        }
+    }
+    return true
+}
+
+private fun writeWrapper(directory: Path) {
+    for (file in includeDir("../templates/wrapper").files) {
+        val target = directory.child(file.path)
+        target.parent!!.createDirectories()
+        val mode = if (file.path == "gradlew") 0x1ed else 0x1a4
+        File
+            .open(target, OpenOptions(read = false, write = true, createNew = true, mode = mode))
+            .use { it.writeAllBytes(file.bytes) }
+    }
+}
+
+fun create(options: New): Path {
+    val directory = absolute(options.path)
+    val name = options.name ?: directory.fileName?.decodeUtf8() ?: fail("supply --name")
+    val group = options.group
+    val packageId = packageName(group, name)
+    val id = options.applicationId ?: (group + "." + name).replace("-", "_")
+    if (!validId(id))
+        fail(
+            "invalid Android application ID '" +
+                id +
+                "', use --application-id with at least two dot-separated segments starting with a letter"
+        )
+    val ui = options.template == Template.ui
+    val sources = if (ui) includeDir("../templates/ui") else includeDir("../templates/counter")
+    val manifest = includeStr("../templates/Cone.toml.in")
+        .replace("__GROUP__", group)
+        .replace("__NAME__", name) +
+        if (ui) includeStr("../templates/ui-dependencies.toml.inc") else ""
+    val features = if (ui)
+        "<uses-feature android:glEsVersion=\"0x00030000\" android:required=\"true\" />"
+    else
+        ""
+    val activity = if (ui)
+        "\n            android:windowSoftInputMode=\"adjustNothing\"" +
+            "\n            android:configChanges=\"orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboardHidden|density|fontScale|layoutDirection|locale\""
+    else
+        ""
+    publishProject(directory) { root ->
+        root.child("Cone.toml").writeNew(manifest)
+        for (file in includeDir("../templates/common").files) {
+            val relative = if (file.path == "gitignore.in") ".gitignore" else file.path
+            val text = String
+                .fromUtf8(file.bytes)
+                .replace("__NAME__", name)
+                .replace("__APPLICATION_ID__", id)
+                .replace("__UI__", if (ui) "true" else "false")
+                .replace("__FEATURES__", features)
+                .replace("__ACTIVITY_OPTIONS__", activity)
+            root.child(relative).writeNew(text)
+        }
+        for (file in sources.files) {
+            val content = String.fromUtf8(file.bytes).replace("__PACKAGE__", packageId)
+            root.child(file.path.removeSuffix(".in")).writeNew(content)
+        }
+        val host = root.child("android")
+        writeWrapper(host)
+        generate(Member(root.child("Cone.toml"), host))
+    }
+    return directory.child("android")
+}
+
+private fun settings(): String = Json
+    .stringify(
+        jsonObject {
+            add("android", JsonValue.fromString(executablePath().decodeUtf8()))
+            add("driver", JsonValue.fromString(driver().decodeUtf8()))
+            val sysroot = envPath("SCOOP_SYSROOT")
+            if (sysroot != None) add("sysroot", JsonValue.fromString(sysroot!!.decodeUtf8()))
+        }
+    )
+
+fun generate(member: Member): Path {
+    val directory = member.directory
+    for (
+        name in [
+            "settings.gradle",
+            "gradle/wrapper/gradle-wrapper.jar",
+            "app/build.gradle",
+            "app/src/main/AndroidManifest.xml",
+            "app/src/main/cpp/bridge.c"
+        ]
+    ) {
+        val file = directory.child(name)
+        if (!file.isFile()) fail("missing Android host input " + file.display())
+    }
+    val path = relativeManifest(member.manifest, directory)
+    val portable = if (operatingSystem == OperatingSystem.Windows) path.replace("\\", "/") else path
+    val relative = portable
+        .replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    val script = includeStr("../templates/scoop.generated.gradle").replace("__MANIFEST__", relative)
+    directory.child("scoop.generated.gradle").update(script)
+    directory.child("scoop.local.json").update(settings())
+    return directory
+}

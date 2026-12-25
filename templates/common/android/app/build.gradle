@@ -1,0 +1,41 @@
+import com.android.build.api.artifact.SingleArtifact
+
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'org.scooplang.android'
+    compileSdk = 36
+    ndkVersion = '30.0.16248370'
+
+    // Match the Java source level of the Android window host.
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    defaultConfig {
+        applicationId = '__APPLICATION_ID__'
+        minSdk = 30
+        targetSdk = 36
+        versionCode = 1
+        versionName = '0.1.0'
+        ndk { abiFilters.add('arm64-v8a') }
+    }
+
+    buildTypes {
+        release {
+            // A release build stays unsigned until you supply a signingConfig.
+            // Only local "scoop android run" may fall back to the debug key.
+            if (providers.gradleProperty('scoop.run').isPresent() && signingConfig == null) {
+                signingConfig = signingConfigs.debug
+            }
+        }
+    }
+}
+
+ext.scoopApk = SingleArtifact.APK.INSTANCE
+ext.scoopBundle = SingleArtifact.BUNDLE.INSTANCE
+ext.scoopUi = __UI__
+apply from: rootProject.file('scoop.generated.gradle')

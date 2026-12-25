@@ -1,0 +1,91 @@
+package scoop.android
+
+import scoop.cli.*
+import scoop.json.*
+import scoop.platform.env.executablePath
+import scoop.platform.fs.*
+import scoop.platform.process.*
+import scoop.platform.system.*
+import scoop.text.*
+
+enum Profile {
+    debug, release
+    fun label(): String = if (this == Profile.release) "release" else "debug"
+}
+
+struct Build(
+    @CliArgument(position = 0L, valueName = "INPUT", help = "Member directory or Cone.toml")
+    val input: String?,
+    @CliOption(
+        names = ["--project-dir"],
+        help = "Android host relative to the member",
+        defaultText = "android"
+    )
+    val projectDir: String = "android",
+    @CliOption(names = ["--profile"], help = "Gradle build type (default: debug)")
+    val profile: Profile?,
+    @CliFlag(names = ["--release"], help = "Use the release profile")
+    val releaseBuild: Boolean = false,
+    @CliFlag(names = ["--offline"], help = "Use cached Gradle and Scoop dependencies")
+    val offline: Boolean = false,
+    @CliFlag(names = ["--bundle"], help = "Build an Android App Bundle (.aab) instead of an APK")
+    val bundle: Boolean = false,
+    @CliFlag(names = ["--no-sign"], help = "Disable signing for this build")
+    val noSign: Boolean = false
+) {
+    @GenerateWith("scoop.cli", ["CliArguments<Build>"])
+    companion object : CliArguments<Build>
+
+    fun task(): String {
+        if (releaseBuild && profile == Some(Profile.debug))
+            usageError("--release conflicts with --profile debug")
+        val mode = if (releaseBuild || profile == Some(Profile.release)) "Release" else "Debug"
+        return ":app:scoop" + mode + if (bundle) "Bundle" else "Apk"
+    }
+
+    fun execute(install: Boolean = false): Product {
+        val name = task()
+        val host = generate(resolveMember(input, projectDir))
+        // Only fixed task names and flags reach the wrapper shell.
+        val windows = operatingSystem == OperatingSystem.Windows
+        val program = if (windows) Path.fromString("cmd.exe") else Path.fromString("/bin/sh")
+        val args = if (windows) ["/d", "/c", "gradlew.bat"] else ["./gradlew"]
+        val child = tool(program, args) {
+            workingDirectory = host
+            env(OsString.fromString("SCOOP_ANDROID_EXECUTABLE"), executablePath().toOsString())
+            arg(OsString.fromString("--console=plain"))
+            arg(OsString.fromString(name))
+            if (this @Build.offline) arg(OsString.fromString("--offline"))
+            if (this @Build.noSign) arg(OsString.fromString("-Pscoop.unsigned=true"))
+            if (install) arg(OsString.fromString("-Pscoop.run=true"))
+        }
+        val product = readProduct(child.output())
+        if (!product.file.isFile() ||
+            !product.file.decodeUtf8().endsWith(if (bundle) ".aab" else ".apk")
+        )
+            fail("Gradle did not produce the expected " + product.file.display())
+        return product
+    }
+}
+
+struct Product(val file: Path, val adb: Path, val applicationId: String)
+
+fun readProduct(output: String): Product {
+    val marker = "SCOOP_ANDROID_PRODUCT="
+    var record: String? = None
+    for (line in output.removeSuffix("\n").lines()) {
+        if (line.startsWith(marker)) {
+            if (record != None) fail("Gradle reported multiple Android products")
+            record = Some(line.removePrefix(marker))
+        } else
+            println(line)
+    }
+    val text = record ?: fail("Gradle did not report the Android product, check app/build.gradle")
+    val data = Json.parse(text)
+    val id = data.field("applicationId").asString()
+    if (!validId(id)) fail("invalid Gradle application ID: " + id)
+    return Product(
+        Path.fromString(data.field("file").asString()),
+        Path.fromString(data.field("adb").asString()), id
+    )
+}
