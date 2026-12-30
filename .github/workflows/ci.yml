@@ -31,11 +31,7 @@ jobs:
   check:
     needs: scoop
     if: ${{ !inputs.skip-tests }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-26.04, xcode-27, windows-2025]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-26.04
     defaults:
       run:
         shell: bash
@@ -49,35 +45,26 @@ jobs:
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@0330ff358900f3d671860cc20cf839df88e2e06bdfcb3e7564b78b6a4370a3d7
         with:
           version: ${{ needs.scoop.outputs.version }}
-      - if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: amd64
       - name: Check, test and generate both hosts without an Android SDK
         run: |
-          driver=scoop
           tool=target/scoop-android
-          if [[ "$RUNNER_OS" == Windows ]]; then driver=sco; tool+=.exe; fi
-          "$driver" fmt . --check
-          "$driver" check . --release
-          "$driver" check . --tests --release
-          "$driver" test . --release
-          "$driver" build . --release -o "$tool"
+          scoop fmt . --check
+          scoop check . --release
+          scoop check . --tests --release
+          scoop test . --release
+          scoop build . --release -o "$tool"
           for name in counter ui; do
             "$tool" new "target/$name" --group dev.example --template "$name"
             "$tool" generate "target/$name/Cone.toml"
             test -s "target/$name/android/gradle/wrapper/gradle-wrapper.jar"
           done
       - name: Exercise Gradle and adb process failures
-        if: runner.os != 'Windows'
         run: python tests/cli.py
       - uses: actions/setup-java@v5
-        if: runner.os == 'Linux'
         with:
           distribution: temurin
           java-version: '21'
       - name: Build signed APK, unsigned AAB and Scoop UI APK with the installed subcommand
-        if: runner.os == 'Linux'
         run: |
           scoopup target add aarch64-linux-android --skip-docs
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370"

@@ -93,7 +93,7 @@ python3 tests/device.py --serial emulator-5554 --application-id dev.example.gall
 
 ## CI 和发布
 
-[CI](.github/workflows/ci.yml) 在 Linux、macOS 和 Windows 检查子命令和模板。Linux 还会安装子命令、构建两个模板的 APK 和计数器 AAB，验证调试签名与 ZIP 对齐。独立作业从源码包生成 `registry-candidate`，在模拟 S3 上测试发布、重试和冲突。
+[CI](.github/workflows/ci.yml) 在 Linux x86-64 上检查子命令和模板，安装子命令后构建两个模板的 APK 和计数器 AAB，验证调试签名与 ZIP 对齐。独立作业从源码包生成 `registry-candidate`，在模拟 S3 上测试发布、重试和冲突。
 
 [Release](.github/workflows/release.yml) 手动运行时只预演。正式发布推送与清单一致的标签，例如 `scoop/scoop-android/v0.2.0`。如果同一提交已通过 main CI，发布只需重建和检查候选包。只有推送标签才能上传到 Scoop Registry。
 
