@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-使用 Scoop 0.1.13 或更新的配套工具链。在 Windows 上把 `scoop` 换成 `sco`。创建和同步工程无需安装 Android SDK。
+使用 Scoop 0.2.0-alpha.1 和配套的 0.2.0 基础库。在 Windows 上把 `scoop` 换成 `sco`。创建和同步工程无需安装 Android SDK。
 
 ```sh
 scoop install scoop:scoop-android
@@ -95,7 +95,7 @@ python3 tests/device.py --serial emulator-5554 --application-id dev.example.gall
 
 [CI](.github/workflows/ci.yml) 在 Linux、macOS 和 Windows 检查子命令和模板。Linux 还会安装子命令、构建两个模板的 APK 和计数器 AAB，验证调试签名与 ZIP 对齐。独立作业从源码包生成 `registry-candidate`，在模拟 S3 上测试发布、重试和冲突。
 
-[Release](.github/workflows/release.yml) 手动运行时只预演。正式发布推送与清单一致的标签，例如 `scoop/scoop-android/v0.1.0`。如果同一提交已通过 main CI，发布只需重建和检查候选包。只有推送标签才能上传到 Scoop Registry。
+[Release](.github/workflows/release.yml) 手动运行时只预演。正式发布推送与清单一致的标签，例如 `scoop/scoop-android/v0.2.0`。如果同一提交已通过 main CI，发布只需重建和检查候选包。只有推送标签才能上传到 Scoop Registry。
 
 仓库 [Actions 变量](https://github.com/scoop-lang/scoop-android/settings/variables/actions) 为 `R2_ENDPOINT_URL`、`R2_BUCKET_NAME`。[Actions secrets](https://github.com/scoop-lang/scoop-android/settings/secrets/actions) 为 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。密钥为空或为 `REPLACE_ME` 时，`publish` 会在上传前停止。填好两项后重跑失败作业即可。
 

@@ -2,6 +2,8 @@ package __PACKAGE__
 
 import scoop.graphics.text.FontCollection
 import scoop.ui.*
+import scoop.getOrThrow
+import scoop.runCatching
 import scoop.window.*
 import scoop.window.android.AndroidApplication
 import scoop.window.asyncio.attachAndroidWindow
@@ -9,12 +11,12 @@ import scoop.window.asyncio.attachAndroidWindow
 @CLayout
 private struct HostApi(
     val loop: Ptr<Unit>,
-    val reportError: FunPtr<(Ptr<UInt8>, Long) -> Unit>
+    val reportError: FunPtr<(Ptr<UInt8>, Long) -> Unit !{}>
 )
 
 @CLayout
 private struct SceneApi(
-    val invoke: FunPtr<(Int, Ptr<Unit>, Ptr<Unit>) -> Int>,
+    val invoke: FunPtr<(Int, Ptr<Unit>, Ptr<Unit>) -> Int !{}>,
     val context: Ptr<Unit>
 )
 
@@ -22,6 +24,22 @@ private class SceneRoot(private val owner: Scene, scope: ComponentScope) : Compo
     public override fun render(): View = direction(
         component({ scope -> owner.model.root(scope) }), owner.layoutDirection.value
     )
+}
+
+private fun reportSceneError(host: HostApi, error: Throwable) {
+    val primary = if (error is ResourceUseException) error.primaryFailure else error
+    val message = if (primary is Exception)
+        primary.message ?: "Scoop UI scene failed"
+    else
+        "Scoop UI scene failed"
+    @Unsafe {
+        message
+            .withUtf8Bytes { bytes, length ->
+                @Unsafe {
+                    host.reportError(bytes, length)
+                }
+            }
+    }
 }
 
 private class Scene(private val host: HostApi) {
@@ -32,27 +50,11 @@ private class Scene(private val host: HostApi) {
     private var application: AndroidApplication? = None
     private var closing = false
 
-    fun report(error: Throwable) {
-        val primary = if (error is ResourceUseException) error.primaryFailure else error
-        val message = if (primary is Exception)
-            primary.message ?: "Scoop UI scene failed"
-        else
-            "Scoop UI scene failed"
-        @Unsafe {
-            message
-                .withUtf8Bytes { bytes, length ->
-                    @Unsafe {
-                        host.reportError(bytes, length)
-                    }
-                }
-        }
-    }
-
     @Unsafe
     private fun start() {
         val fonts = FontCollection()
         try {
-            context(model.theme) {
+            handle(Context(model.theme)) {
                 val content = UiHost(onRootError = { _, error -> throw error }) {
                     content,
                     _,
@@ -87,7 +89,7 @@ private class Scene(private val host: HostApi) {
                             fonts.close()
                         }
                         when (failure) {
-                            case Some(val error) -> report(error)
+                            case Some(val error) -> reportSceneError(host, error)
                             case None -> {}
                         }
                     }
@@ -129,16 +131,17 @@ private class Scene(private val host: HostApi) {
 }
 
 @Unsafe
-fun appInit(hostApi: Ptr<Unit>, outAppApi: Ptr<Unit>) {
-    val scene = Scene(hostApi.cast<HostApi>().load())
+fun appInit(hostApi: Ptr<Unit>, outAppApi: Ptr<Unit>) !{} {
+    val host = hostApi.cast<HostApi>().load()
+    val scene = runCatching { Scene(host) }
     val callback = foreignCallback<(Int, Ptr<Unit>, Ptr<Unit>) -> Int>(
         { operation: Int, input: Ptr<Unit> ->
             try {
                 @Unsafe {
-                    return@foreignCallback scene.invoke(operation, input)
+                    return@foreignCallback scene.getOrThrow().invoke(operation, input)
                 }
             } catch (error: Throwable) {
-                scene.report(error);
+                reportSceneError(host, error);
                 return@foreignCallback -1
             }
         }, 2L, ForeignCallbackMode.Reusable
